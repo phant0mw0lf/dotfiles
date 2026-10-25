@@ -41,6 +41,7 @@ brew "mise"
 brew "uv"
 brew "pipx"
 brew "node"
+brew "openjdk@17" # PySpark local mode
 
 # azure / data
 brew "azure-cli"

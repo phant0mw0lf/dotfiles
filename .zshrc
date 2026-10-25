@@ -37,6 +37,12 @@ eval "$(zoxide init zsh)"
 source <(fzf --zsh)
 eval "$(starship init zsh)"
 
+# JDK 17 for PySpark local mode
+if [[ -d /opt/homebrew/opt/openjdk@17 ]]; then
+  export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
+
 # ---------- aliases ----------
 alias ls='eza --icons=always'
 alias ll='eza -la --icons=always --git --group-directories-first'
