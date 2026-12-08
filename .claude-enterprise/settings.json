@@ -1,0 +1,48 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|clear|compact|fork)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/herdr-agent-state.sh\" session",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "~/.claude/statusline.sh"
+  },
+  "enabledPlugins": {
+    "c4a8-azure@c4a8-azure-plugins": true,
+    "obsidian@obsidian-skills": true,
+    "azure@azure-skills": true
+  },
+  "extraKnownMarketplaces": {
+    "c4a8-azure-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "c4a8-azure/claude-plugin"
+      }
+    },
+    "obsidian-skills": {
+      "source": {
+        "source": "github",
+        "repo": "kepano/obsidian-skills"
+      }
+    },
+    "azure-skills": {
+      "source": {
+        "source": "github",
+        "repo": "microsoft/azure-skills"
+      }
+    }
+  },
+  "forceLoginMethod": "claudeai",
+  "tui": "fullscreen",
+  "theme": "auto"
+}

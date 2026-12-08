@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# claude — wrapper in front of the real Claude Code binary. Picks the account for the
+# current directory (see claude-profile) and refuses to start in a customer directory
+# with anything but the enterprise account. ~/.local/bin precedes Homebrew in PATH, so
+# every caller (shell, tmux popup, nvim, herdr panes) goes through here.
+# Any failure below aborts: Claude never starts on a guessed account.
+set -euo pipefail
+
+helper="$(dirname "${BASH_SOURCE[0]}")/claude-profile"
+real="$("$helper" real)"
+profile="$("$helper" resolve)"
+
+# The default profile must leave CLAUDE_CONFIG_DIR unset: pointing it at ~/.claude
+# explicitly makes Claude Code look for a different .claude.json and login.
+unset CLAUDE_CONFIG_DIR
+if [ "$profile" != max ]; then
+  CLAUDE_CONFIG_DIR="$("$helper" dir "$profile")"
+  export CLAUDE_CONFIG_DIR
+  mkdir -p "$CLAUDE_CONFIG_DIR"
+fi
+
+# herdr lets every pane of a session read the screens of the others. The enterprise
+# account therefore only runs in its own herdr session (hd enterprise), never in another
+# herdr session and never in the Herdr app, which has no per-account sessions.
+if [ "$profile" = enterprise ]; then
+  refuse=""
+  if [ -n "${HC_TERMINAL_SOCKET:-}${HC_TERMINAL_ID:-}" ]; then
+    refuse="in the Herdr app"
+  elif [ -n "${HERDR_SOCKET_PATH:-}" ]; then
+    case "$HERDR_SOCKET_PATH" in
+      "$("$helper" herdr-session-dir)"/*) ;;
+      *) refuse="in this herdr session" ;;
+    esac
+  fi
+  if [ -n "$refuse" ]; then
+    echo "claude: the enterprise account does not run $refuse, because other terminals there could read its screen. Use a terminal with: hd enterprise" >&2
+    exit 3
+  fi
+fi
+
+# Azure logins follow the account: max and pro have one directory each, the enterprise
+# account one per customer directory (and the default ~/.azure outside of them), so
+# sessions for different customers cannot switch each other's subscription.
+azure_dir="$("$helper" azure-dir "$profile")"
+if [ -n "$azure_dir" ]; then
+  export AZURE_CONFIG_DIR="$azure_dir" AZD_CONFIG_DIR="${azure_dir/.azure-/.azd-}"
+else
+  unset AZURE_CONFIG_DIR AZD_CONFIG_DIR
+fi
+
+# These outrank the stored login and would route customer data to another account.
+if [ "$profile" = enterprise ]; then
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_PROFILE CLAUDE_CODE_OAUTH_TOKEN \
+    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+fi
+
+# Child processes (subagents, `claude -p` from a tool call) inherit the decision.
+export CLAUDE_PROFILE="$profile"
+
+# Every other account runs in a macOS sandbox (see claude-profile sandbox for what it
+# denies). A sandbox cannot be nested, so Claude Code's own /sandbox is unavailable there.
+if [ "$profile" != enterprise ] && command -v sandbox-exec >/dev/null 2>&1; then
+  sandbox="$("$helper" sandbox)"
+  exec sandbox-exec -p "$sandbox" "$real" "$@"
+fi
+exec "$real" "$@"

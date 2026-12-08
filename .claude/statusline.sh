@@ -13,4 +13,24 @@ else
   export CLAUDE_TOKENS=""
 fi
 
+# Rough session cost. On a subscription this is the API-equivalent price, not a bill.
+cost=$(echo "$input" | jq -r '.cost.total_cost_usd // empty')
+export CLAUDE_COST=""
+[ -n "$cost" ] && CLAUDE_COST=$(printf '$%.2f' "$cost")
+
+# Account of this session: the profile (from the config directory, see claude-profile)
+# and the login actually stored there. "!!" marks a login whose plan does not match the
+# profile, for example a Max login inside the enterprise directory.
+case "${CLAUDE_CONFIG_DIR:-}" in
+  "") profile=max account_file="$HOME/.claude.json" ;;
+  *) profile="${CLAUDE_CONFIG_DIR##*/.claude-}" account_file="$CLAUDE_CONFIG_DIR/.claude.json" ;;
+esac
+email=$(jq -r '.oauthAccount.emailAddress // empty' "$account_file" 2>/dev/null)
+plan=$(jq -r '.oauthAccount.organizationType // empty' "$account_file" 2>/dev/null)
+case "$plan" in
+  "") export CLAUDE_ACCOUNT="${profile} not logged in" ;;
+  *"$profile"*) export CLAUDE_ACCOUNT="${profile} ${email}" ;;
+  *) export CLAUDE_ACCOUNT="${profile} ${email} !! ${plan}" ;;
+esac
+
 STARSHIP_SHELL= starship prompt

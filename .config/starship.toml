@@ -7,7 +7,7 @@ palette = "catppuccin_mocha"
 add_newline = false
 command_timeout = 1000
 format = """
-(bold green)$kubernetes$conda$python$directory$git_branch$git_status${env_var.CLAUDE_MODEL}${env_var.CLAUDE_CONTEXT}${env_var.CLAUDE_TOKENS}${env_var.CLAUDE_SESSION}
+(bold green)$kubernetes$conda$python$directory$git_branch$git_status${env_var.CLAUDE_MODEL}${env_var.CLAUDE_CONTEXT}${env_var.CLAUDE_TOKENS}${env_var.CLAUDE_COST}${env_var.CLAUDE_ACCOUNT}${custom.azure}${env_var.CLAUDE_SESSION}
 [❯](bold green) """
 
 # Drop ugly default prompt characters
@@ -108,6 +108,25 @@ style = "peach"
 variable = "CLAUDE_TOKENS"
 format = "[$env_value]($style) "
 style = "peach"
+
+[env_var.CLAUDE_COST]
+variable = "CLAUDE_COST"
+format = "[$env_value]($style) "
+style = "green"
+
+# Profile and login of the session, e.g. "enterprise name@customer.example".
+[env_var.CLAUDE_ACCOUNT]
+variable = "CLAUDE_ACCOUNT"
+format = "[$env_value]($style) "
+style = "bold yellow"
+
+# Active Azure CLI tenant, login and subscription (see ~/.local/bin/azs), in the shell prompt and in the
+# Claude status line. Follows AZURE_CONFIG_DIR, so max and pro sessions show their own.
+[custom.azure]
+command = "azs short"
+when = true
+format = "[az $output]($style) "
+style = "blue"
 
 [env_var.CLAUDE_SESSION]
 variable = "CLAUDE_SESSION"

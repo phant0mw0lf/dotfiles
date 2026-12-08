@@ -19,6 +19,8 @@ brew "ripgrep"
 brew "git-delta"
 brew "stow"
 brew "tmux"
+brew "herdr" # agent multiplexer, started with `hd`
+brew "terminal-notifier" # herdr desktop notifications
 brew "yq"
 
 # editor + git

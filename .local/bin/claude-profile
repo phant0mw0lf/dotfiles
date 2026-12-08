@@ -1,0 +1,388 @@
+#!/usr/bin/env bash
+# claude-profile — decides which Claude account (profile) applies to a directory.
+#
+# Profiles are separate Claude Code config directories, each with its own login,
+# transcripts, memory, history and plugins:
+#   max         ~/.claude             work default (CLAUDE_CONFIG_DIR stays unset)
+#   enterprise  ~/.claude-enterprise  customer data; locked, see below
+#   pro         ~/.claude-pro         private
+#
+# Rules live in ~/.config/claude-profiles/rules (machine-local, never committed):
+#   <profile>  <directory glob>  [azure=NAME]
+# First match wins; a rule covers the directory and everything below. azure=NAME gives the
+# directory Azure logins of its own.
+#
+# Resolution: CLAUDE_PROFILE (or an inherited CLAUDE_CONFIG_DIR), then the first matching
+# rule, then max. A directory ruled "enterprise" is locked: any other profile is refused.
+#
+# Usage:
+#   claude-profile [resolve [DIR]]   print the profile for DIR (default: current directory)
+#   claude-profile dir PROFILE       print the config directory of PROFILE
+#   claude-profile status            show rules, directories and the login of every profile
+#   claude-profile guard             Claude Code hook: block customer paths outside enterprise
+#   claude-profile sandbox           print the macOS sandbox profile that denies customer paths
+#   claude-profile customer [DIR]    print the customer DIR belongs to, if any
+#   claude-profile azure-dir PROFILE [DIR]   print the Azure CLI directory for PROFILE in DIR
+set -euo pipefail
+
+RULES="${CLAUDE_PROFILE_RULES:-${XDG_CONFIG_HOME:-$HOME/.config}/claude-profiles/rules}"
+PROFILES="max enterprise pro"
+DEFAULT_PROFILE=max
+LOCKED_PROFILE=enterprise
+
+err() { printf 'claude-profile: %s\n' "$*" >&2; }
+
+profile_dir() {
+  case "$1" in
+    max) printf '%s\n' "$HOME/.claude" ;;
+    enterprise | pro) printf '%s\n' "$HOME/.claude-$1" ;;
+    *)
+      err "unknown profile '$1' (known: $PROFILES)"
+      return 2
+      ;;
+  esac
+}
+
+# Profile that owns a config directory; an empty value means the default directory.
+profile_of_dir() {
+  local dir="${1%/}" profile
+  [ -n "$dir" ] || dir="$HOME/.claude"
+  for profile in $PROFILES; do
+    if [ "$dir" = "$(profile_dir "$profile")" ]; then
+      printf '%s\n' "$profile"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Physical, symlink-free path. Works for files that do not exist yet (Write).
+canon() {
+  local path="$1" parent
+  if [ -d "$path" ]; then
+    (cd "$path" 2>/dev/null && pwd -P) || printf '%s\n' "$path"
+  elif [ "$path" != "/" ] && [ -n "$path" ]; then
+    parent="$(canon "$(dirname "$path")")"
+    if [ "$parent" = "/" ]; then
+      printf '/%s\n' "$(basename "$path")"
+    else
+      printf '%s/%s\n' "$parent" "$(basename "$path")"
+    fi
+  else
+    printf '%s\n' "$path"
+  fi
+}
+
+# Rule pattern with ~ expanded and symlinks resolved in the part before the first wildcard.
+canon_pattern() {
+  local pattern="${1/#\~/$HOME}" fixed rest
+  pattern="${pattern%/}"
+  fixed="${pattern%%[*?[]*}"
+  if [ "$fixed" = "$pattern" ]; then
+    canon "$pattern"
+  else
+    fixed="${fixed%/*}"
+    rest="${pattern#"$fixed"}"
+    printf '%s%s\n' "$(canon "${fixed:-/}" | sed 's|^/$||')" "$rest"
+  fi
+}
+
+# The rules file must exist, even when empty: without it nobody knows which directories
+# hold customer data, so nothing may start. install.sh creates it from rules.example.
+require_rules() {
+  if [ ! -r "$RULES" ]; then
+    err "rules file missing or unreadable: $RULES (create it from rules.example, see install.sh)"
+    return 2
+  fi
+}
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Split the rest of a rule line, "<glob> [azure=NAME]" in $pattern, into $pattern and
+# $azure_name. Both are variables of the caller.
+split_rule() {
+  azure_name=""
+  case "$pattern" in
+    *[[:space:]]azure=*)
+      azure_name="${pattern##*[[:space:]]azure=}"
+      pattern="${pattern%[[:space:]]azure=*}"
+      pattern="${pattern%"${pattern##*[![:space:]]}"}"
+      case "$azure_name" in
+        "" | .* | *[!a-z0-9._-]*)
+          err "$RULES: azure= needs a plain name (a-z 0-9 . _ -), got '$azure_name'"
+          return 2
+          ;;
+      esac
+      ;;
+  esac
+}
+
+# Find the first rule matching path $1 and set MATCH_PROFILE and MATCH_AZURE (both empty
+# when no rule matches). Compared case-insensitively because the macOS file system is.
+match_rule() {
+  local path profile pattern azure_name
+  MATCH_PROFILE="" MATCH_AZURE=""
+  require_rules || return 2
+  path="$(lower "$1")"
+  while read -r profile pattern || [ -n "$profile" ]; do
+    case "$profile" in "" | \#*) continue ;; esac
+    if ! profile_dir "$profile" >/dev/null 2>&1; then
+      err "$RULES: unknown profile '$profile'"
+      return 2
+    fi
+    split_rule || return 2
+    pattern="$(lower "$(canon_pattern "$pattern")")"
+    # shellcheck disable=SC2254  # the pattern is a glob on purpose
+    case "$path/" in
+      $pattern/*)
+        MATCH_PROFILE="$profile" MATCH_AZURE="$azure_name"
+        return 0
+        ;;
+    esac
+  done <"$RULES"
+}
+
+# Print the profile of the first rule matching path $1; print nothing when no rule matches.
+rule_for() {
+  match_rule "$1" || return $?
+  [ -z "$MATCH_PROFILE" ] || printf '%s\n' "$MATCH_PROFILE"
+}
+
+# Profile requested through the environment, if any.
+explicit_profile() {
+  if [ -n "${CLAUDE_PROFILE:-}" ]; then
+    profile_dir "$CLAUDE_PROFILE" >/dev/null || return 2
+    printf '%s\n' "$CLAUDE_PROFILE"
+  elif [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    if ! profile_of_dir "$CLAUDE_CONFIG_DIR"; then
+      err "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR is not a known profile directory; unset it or set CLAUDE_PROFILE"
+      return 2
+    fi
+  fi
+}
+
+cmd_resolve() {
+  local dir ruled explicit
+  dir="$(canon "${1:-$PWD}")"
+  ruled="$(rule_for "$dir")"
+  explicit="$(explicit_profile)"
+  if [ "$ruled" = "$LOCKED_PROFILE" ] && [ -n "$explicit" ] && [ "$explicit" != "$LOCKED_PROFILE" ]; then
+    err "$dir is a customer directory ($RULES): only the $LOCKED_PROFILE account is allowed here, but the environment asks for '$explicit'."
+    return 3
+  fi
+  printf '%s\n' "${explicit:-${ruled:-$DEFAULT_PROFILE}}"
+}
+
+# Customer a directory belongs to, taken from the locked rules; prints nothing outside
+# them. For a rule without wildcards (~/dev/customers) it is the first directory below
+# the rule, for a rule with wildcards (~/dev/c4a8-contoso*) the matching directory itself.
+# A rule with azure=NAME names the customer itself.
+# Each customer gets its own Azure logins, see cmd_azure_dir.
+cmd_customer() {
+  local path profile pattern azure_name ancestor rest name
+  require_rules || return 2
+  path="$(lower "$(canon "${1:-$PWD}")")"
+  while read -r profile pattern || [ -n "$profile" ]; do
+    [ "$profile" = "$LOCKED_PROFILE" ] || continue
+    split_rule || return 2
+    pattern="$(lower "$(canon_pattern "$pattern")")"
+    # Shortest ancestor of the path that is the rule directory itself.
+    ancestor=""
+    rest="${path#/}"
+    while :; do
+      # shellcheck disable=SC2254  # the pattern is a glob on purpose
+      case "$ancestor" in
+        $pattern)
+          case "$pattern" in
+            *[*?[]*) name="${ancestor##*/}" ;;
+            *) name="${rest%%/*}" ;;
+          esac
+          [ -z "$azure_name" ] || name="$azure_name"
+          # Only plain names become directory names.
+          case "$name" in
+            "" | .* | *[!a-z0-9._-]*) return 0 ;;
+          esac
+          printf '%s\n' "$name"
+          return 0
+          ;;
+      esac
+      [ -n "$rest" ] || break
+      ancestor="$ancestor/${rest%%/*}"
+      case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    done
+  done <"$RULES"
+}
+
+# Azure CLI directory for a profile in a directory. Prints nothing for the default ~/.azure.
+#   locked profile:  ~/.azure-customers/<customer>, nothing outside customer directories
+#   other profiles:  ~/.azure-<profile>, or ~/.azure-<profile>-<NAME> where the matching
+#                    rule carries azure=NAME (a repository with logins of its own)
+cmd_azure_dir() {
+  local profile="$1" dir name
+  profile_dir "$profile" >/dev/null || return 2
+  dir="$(canon "${2:-$PWD}")"
+  match_rule "$dir" || return 2
+  name="$MATCH_AZURE"
+  if [ "$profile" = "$LOCKED_PROFILE" ]; then
+    [ -n "$name" ] || name="$(cmd_customer "$dir")"
+    [ -z "$name" ] || printf '%s\n' "$HOME/.azure-customers/$name"
+  else
+    printf '%s\n' "$HOME/.azure-$profile${name:+-$name}"
+  fi
+}
+
+# Azure CLI directory for a plain shell in a directory: the customer's, or the one a rule
+# names with azure=NAME. Prints nothing where the shell keeps the default ~/.azure.
+cmd_shell_azure_dir() {
+  local dir
+  dir="$(canon "${1:-$PWD}")"
+  match_rule "$dir" || return 2
+  if [ -n "$MATCH_AZURE" ]; then
+    cmd_azure_dir "$MATCH_PROFILE" "$dir"
+  else
+    cmd_azure_dir "$LOCKED_PROFILE" "$dir"
+  fi
+}
+
+# First `claude` in PATH that is not the wrapper next to this script.
+real_claude() {
+  local candidate wrapper
+  wrapper="$(dirname "${BASH_SOURCE[0]}")/claude"
+  while IFS= read -r candidate; do
+    if ! [ "$candidate" -ef "$wrapper" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(type -aP claude)
+  err "no claude binary found in PATH"
+  return 127
+}
+
+cmd_status() {
+  local profile dir real
+  real="$(real_claude)"
+  printf 'rules file : %s%s\n' "$RULES" "$([ -r "$RULES" ] || printf ' (missing: everything runs as %s)' "$DEFAULT_PROFILE")"
+  if [ -r "$RULES" ]; then
+    grep -v -E '^[[:space:]]*(#|$)' "$RULES" | sed 's/^/  /' || true
+  fi
+  printf 'here       : %s -> %s\n\n' "$PWD" "$(cmd_resolve || printf 'refused')"
+  for profile in $PROFILES; do
+    dir="$(profile_dir "$profile")"
+    printf '== %s (%s)\n' "$profile" "$dir"
+    if [ ! -d "$dir" ]; then
+      printf '  directory missing\n'
+    elif [ "$profile" = "$DEFAULT_PROFILE" ]; then
+      # An explicit CLAUDE_CONFIG_DIR=~/.claude is not the same as leaving it unset.
+      (unset CLAUDE_CONFIG_DIR && "$real" auth status --text 2>&1 | sed 's/^/  /') || true
+    else
+      (CLAUDE_CONFIG_DIR="$dir" "$real" auth status --text 2>&1 | sed 's/^/  /') || true
+    fi
+  done
+}
+
+# Hook for UserPromptSubmit and PreToolUse. Exit code 2 blocks the prompt or tool call.
+# Catches sessions that were not started through the wrapper, and file tools that reach
+# into a customer directory from somewhere else.
+cmd_guard() {
+  local input active cwd path
+  input="$(cat)"
+  active="$(profile_of_dir "${CLAUDE_CONFIG_DIR:-}" || printf 'unknown')"
+  if [ "$active" = "$LOCKED_PROFILE" ]; then
+    return 0
+  fi
+  require_rules || return 2
+  if ! command -v jq >/dev/null 2>&1; then
+    err "guard needs jq to read the hook input; blocking to stay on the safe side"
+    return 2
+  fi
+  cwd="$(printf '%s' "$input" | jq -r '.cwd // empty')"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in /*) ;; *) path="${cwd:-$PWD}/$path" ;; esac
+    path="$(canon "$path")"
+    if [ "$(rule_for "$path")" = "$LOCKED_PROFILE" ]; then
+      err "blocked: $path is customer data ($RULES) and this session runs on the '$active' account. Use the $LOCKED_PROFILE profile: start claude inside that directory, or run 'hd $LOCKED_PROFILE'."
+      return 2
+    fi
+  done < <(printf '%s' "$input" | jq -r '.cwd, .tool_input.file_path, .tool_input.path, .tool_input.notebook_path | select(. != null)')
+}
+
+# Directory of the herdr session reserved for the locked profile (socket, state, logs).
+herdr_session_dir() {
+  printf '%s\n' "$(canon "${XDG_CONFIG_HOME:-$HOME/.config}")/herdr/sessions/$LOCKED_PROFILE"
+}
+
+# Text with regex metacharacters escaped, for a Seatbelt regex.
+re_escape() { printf '%s' "$1" | sed -e 's/[][(){}.+^$|*?]/\\&/g'; }
+
+# Seatbelt profile for sandbox-exec, applied to every account but the locked one. The
+# kernel enforces it for the whole process tree: file tools, shell commands, subagents,
+# MCP servers and hooks. Everything is allowed except:
+#   - directories with a locked rule (customer data)
+#   - the default and the per-customer Azure CLI, Az PowerShell and azd logins; the
+#     wrapper gives these accounts directories of their own
+#   - the control sockets and state of herdr, herdr-core and the Herdr app: through them a
+#     sandboxed agent could read other screens or start a shell outside the sandbox
+cmd_sandbox() {
+  local profile pattern azure_name regex home config denies="" dir
+  require_rules || return 2
+  while read -r profile pattern || [ -n "$profile" ]; do
+    case "$profile" in "" | \#*) continue ;; esac
+    # A misspelt profile must not silently drop a customer directory from the sandbox.
+    if ! profile_dir "$profile" >/dev/null 2>&1; then
+      err "$RULES: unknown profile '$profile'"
+      return 2
+    fi
+    split_rule || return 2
+    [ "$profile" = "$LOCKED_PROFILE" ] || continue
+    pattern="$(canon_pattern "$pattern")"
+    case "$pattern" in
+      *\"* | *\\*)
+        err "$RULES: quotes and backslashes are not supported in '$pattern'"
+        return 2
+        ;;
+    esac
+    # glob -> regex: escape regex characters, then translate the wildcards
+    regex="$(printf '%s' "$pattern" | sed -e 's/[][(){}.+^$|]/\\&/g' -e 's/\*/.*/g' -e 's/?/./g')"
+    denies="$denies(deny file-read* file-write* (regex #\"^$regex(/|\$)\"))"
+  done <"$RULES"
+
+  home="$(canon "$HOME")"
+  config="$(canon "${XDG_CONFIG_HOME:-$HOME/.config}")"
+  case "$home$config" in
+    *\"* | *\\*)
+      err "quotes and backslashes are not supported in the home directory path"
+      return 2
+      ;;
+  esac
+  # ~/.azure and ~/.Azure (Az PowerShell) are one directory on macOS; match both spellings.
+  denies="$denies(deny file-read* file-write* (regex #\"^$(re_escape "$home")/\.[aA]zure(/|\$)\"))"
+  for dir in "$home/.azd" "$home/.azure-customers" "$home/.azd-customers" "$config/herdr" "$config/herdr-app" "$home/.local/state/herdr-core"; do
+    denies="$denies(deny file-read* file-write* network-outbound (subpath \"$dir\"))"
+  done
+  # The rules decide what is denied, so a sandboxed session must not edit them: neither
+  # the file in the config directory nor, when that is a symlink, the file it points to.
+  for dir in "$(canon "$RULES")" "$(realpath "$RULES" 2>/dev/null || true)"; do
+    case "$dir" in "" | *\"* | *\\*) continue ;; esac
+    denies="$denies(deny file-write* (literal \"$dir\"))"
+  done
+  printf '(version 1)(allow default)%s\n' "$denies"
+}
+
+case "${1:-resolve}" in
+  resolve) cmd_resolve "${2:-}" ;;
+  dir) profile_dir "${2:?usage: claude-profile dir PROFILE}" ;;
+  real) real_claude ;;
+  status) cmd_status ;;
+  guard) cmd_guard ;;
+  sandbox) cmd_sandbox ;;
+  customer) cmd_customer "${2:-}" ;;
+  azure-dir) cmd_azure_dir "${2:?usage: claude-profile azure-dir PROFILE [DIR]}" "${3:-}" ;;
+  shell-azure-dir) cmd_shell_azure_dir "${2:-}" ;;
+  herdr-session-dir) herdr_session_dir ;;
+  -h | --help | help) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+  *)
+    err "unknown command '$1' (resolve, dir, status, guard, sandbox)"
+    exit 2
+    ;;
+esac

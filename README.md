@@ -13,8 +13,8 @@ cd ~/dotfiles
 ```
 
 `install.sh` is idempotent. It installs Homebrew packages from `Brewfile`, links the dotfiles with
-`stow --no-folding`, installs tmux plugins, mise tools, treesitter parsers, mason packages and the
-python host venv for nvim.
+`stow --no-folding`, sets up the Claude account profiles and the herdr hooks, installs tmux
+plugins, mise tools, treesitter parsers, mason packages and the python host venv for nvim.
 
 ### Stow
 
@@ -45,6 +45,11 @@ of `~`. App state directories are git-ignored in `.gitignore`.
 | `.config/karabiner/` | Karabiner | Caps Lock → Escape, left Alt as AeroSpace modifier |
 | `.config/starship.toml` | starship | prompt incl. Claude Code session info |
 | `.claude/` | Claude Code | `settings.json`, `statusline.sh`, global `CLAUDE.md` |
+| `.claude-enterprise/`, `.claude-pro/` | Claude Code | settings of the two additional account profiles |
+| `.local/bin/claude`, `claude-profile`, `hd` | Claude Code, herdr | account wrapper, profile rules, herdr launcher |
+| `.local/bin/azs` | Azure CLI | switch and show tenant, login and subscription per account |
+| `.config/herdr/` | herdr | agent multiplexer, prefix `C-Space` |
+| `.config/claude-profiles/` | claude-profile | `rules.example`; the real `rules` file is machine-local |
 | `Brewfile` | Homebrew | formulae, casks, uv tools |
 
 ## Neovim
@@ -104,6 +109,78 @@ plots are not shown inline.
 
 Prefix is `C-Space`. `/` and `-` split, `h j k l` move, `o` opens sessionx, `C` opens Claude Code in
 a popup for the current pane path, `z` zooms. Plugins are installed by tpm (`prefix + I`).
+
+## Claude accounts and herdr
+
+Three Claude accounts live side by side, each in its own config directory with its own login,
+transcripts, memory, history and plugins:
+
+| Profile | Directory | Used for |
+| --- | --- | --- |
+| `max` | `~/.claude` | default everywhere |
+| `enterprise` | `~/.claude-enterprise` | directories reserved for it, e.g. `~/dev/customers` |
+| `pro` | `~/.claude-pro` | private, e.g. `~/dev/private` |
+
+`~/.local/bin/claude` is a wrapper in front of the Homebrew binary. It asks `claude-profile` which
+account applies to the current directory. The rules are in `~/.config/claude-profiles/rules`, one
+`<profile> <directory glob> [azure=NAME]` per line, first match wins. Claude does not start
+without it.
+
+The rules file names real projects, so it is not part of this repository. Keep such files in a
+local directory `~/dotfiles-private` that mirrors the layout of this one (for the rules:
+`~/dotfiles-private/.config/claude-profiles/rules`). `install.sh` links that directory with stow
+when it exists; without it, it creates the rules file from `rules.example`. Make
+`~/dotfiles-private` a git repository without a remote if you want history, and carry it to a new
+machine by hand.
+
+Directories with an `enterprise` rule are reserved for that account; the other accounts cannot
+work there. `claude-profile --help` lists what the script does.
+
+```bash
+claude-profile            # account for the current directory
+claude-profile status     # rules, plus the login stored in every profile
+CLAUDE_PROFILE=pro claude # pick an account by hand
+```
+
+Log in once per profile: run `claude` in a directory of that profile, then `/login`. The status
+line shows the session cost, the profile and the logged-in e-mail.
+
+### herdr
+
+| Where | Accounts | Start |
+| --- | --- | --- |
+| Herdr app (`~/Applications/Herdr.app`) | `max` and `pro`, by directory | open the app |
+| herdr TUI in Alacritty | `enterprise` | `hd enterprise` |
+
+The [Herdr app](https://herdr.dev) and the herdr TUI are separate programs. `hd` without arguments
+starts a TUI session that follows the directory rules, `hd pro` one pinned to the private account.
+In the TUI the prefix is `C-Space` as in tmux (`v` and `-` split, `h j k l` move, `c` opens a tab,
+`N` a workspace, `w` the workspace picker, `q` detaches, `a` opens the Azure picker), so run it in
+its own Alacritty window, not inside tmux.
+
+### Azure logins
+
+Azure CLI and azd logins follow the directory as well:
+
+| Where you are | Azure CLI directory |
+| --- | --- |
+| below `~/dev/customers/<customer>/` | `~/.azure-customers/<customer>` |
+| a `max` or `pro` Claude session | `~/.azure-max`, `~/.azure-pro` |
+| a repository whose rule carries `azure=NAME` | `~/.azure-<profile>-NAME` |
+| anywhere else | `~/.azure` |
+
+The shell switches when you `cd` (a hook in `.zshrc`), the `claude` wrapper when it starts. Each
+directory can hold several logins; `azs` switches between them:
+
+```bash
+azs login --tenant contoso.example   # add a login, arguments go to az login
+azs                                  # pick the login, then the subscription (fzf)
+azs show                             # active tenant, login and subscription
+azs max                              # the same commands for the max or pro account
+```
+
+The shell prompt and the Claude status line show the active tenant, login and subscription
+(`az none` when there is none).
 
 ## git identity
 

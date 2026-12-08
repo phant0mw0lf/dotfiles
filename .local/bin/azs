@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# azs — switch and show the Azure CLI login (tenant, user, subscription).
+#
+# Azure CLI logins are kept in separate directories, and each directory can hold several
+# logins (az login adds one, it does not replace the others):
+#   a customer directory (enterprise rule)   ~/.azure-customers/<customer>
+#   max                                      ~/.azure-max
+#   pro                                      ~/.azure-pro
+#   everything else                          ~/.azure
+# The shell picks the directory when you cd (see .zshrc), the claude wrapper when it starts.
+#
+# Usage:
+#   azs [PROFILE]                pick the login, then the subscription, that are active
+#   azs [PROFILE] login [ARGS]   add a login (ARGS go to az login, e.g. --tenant NAME)
+#   azs [PROFILE] show           tenant, login and subscription that are active
+#   azs [PROFILE] short          the same as one short line, for prompts
+#   azs [PROFILE] refresh        look up the tenant names of the active login again
+#
+# PROFILE is max or pro. Without it the directory of the current shell is used
+# (AZURE_CONFIG_DIR, otherwise ~/.azure). A switch takes effect at once for every session
+# that uses that directory.
+set -euo pipefail
+
+err() { printf 'azs: %s\n' "$*" >&2; }
+
+case "${1:-}" in
+  max | pro)
+    export AZURE_CONFIG_DIR="$HOME/.azure-$1"
+    shift
+    ;;
+esac
+dir="${AZURE_CONFIG_DIR:-$HOME/.azure}"
+profile_json="$dir/azureProfile.json"
+tenants_json="$dir/tenant-names.json"
+
+# azureProfile.json may start with a byte order mark, which jq rejects.
+subscriptions() {
+  [ -r "$profile_json" ] || return 0
+  sed '1s/^\xef\xbb\xbf//' "$profile_json"
+}
+
+tenant_names() {
+  if [ -r "$tenants_json" ]; then cat "$tenants_json"; else printf '{}\n'; fi
+}
+
+# Tab-separated: tenant, login, subscription name, subscription id, default marker.
+# The tenant is the one that owns the subscription (homeTenantId), which can differ
+# from the tenant of the login; when its name is unknown, the login tenant is shown
+# with "->external".
+rows() {
+  subscriptions | jq -r --argjson names "$(tenant_names)" '
+    .subscriptions[]?
+    | (.homeTenantId // .tenantId) as $home
+    | ($names[.tenantId] // .tenantDisplayName // .tenantDefaultDomain // .tenantId) as $login_tenant
+    | [(if $names[$home] then $names[$home]
+        elif $home == .tenantId then $login_tenant
+        else $login_tenant + "->external" end),
+       .user.name, .name, .id, (if .isDefault then "*" else "" end)]
+    | @tsv'
+}
+
+# Remember tenant display names: all tenants the active login belongs to, and the owner of
+# the active subscription when that is another tenant. The profile file carries
+# names for recent logins only. Lookups that fail (expired token, missing permission) are
+# skipped; the display then falls back as described above.
+refresh_tenant_names() {
+  local found home name
+  found="$(az rest --method get --url 'https://management.azure.com/tenants?api-version=2022-12-01' \
+    --query 'value[].{id:tenantId,name:displayName}' -o json 2>/dev/null)" || found='[]'
+  printf '%s' "$found" | jq --argjson old "$(tenant_names)" \
+    '$old + (map(select(.name != null) | {(.id): .name}) | add // {})' >"$tenants_json.tmp" &&
+    mv "$tenants_json.tmp" "$tenants_json"
+
+  home="$(subscriptions | jq -r '.subscriptions[]? | select(.isDefault) | select(.homeTenantId != .tenantId) | .homeTenantId')"
+  [ -n "$home" ] || return 0
+  [ "$(tenant_names | jq -r --arg id "$home" 'has($id)')" = false ] || return 0
+  name="$(az rest --method get \
+    --url "https://graph.microsoft.com/v1.0/tenantRelationships/findTenantInformationByTenantId(tenantId='$home')" \
+    --query displayName -o tsv 2>/dev/null)" || return 0
+  [ -n "$name" ] || return 0
+  tenant_names | jq --arg id "$home" --arg name "$name" '. + {($id): $name}' >"$tenants_json.tmp" &&
+    mv "$tenants_json.tmp" "$tenants_json"
+}
+
+active() { rows | awk -F '\t' '$5 == "*"' | head -n 1; }
+
+case "${1:-pick}" in
+  pick)
+    command -v fzf >/dev/null 2>&1 || {
+      err "needs fzf"
+      exit 1
+    }
+    [ -n "$(rows | head -n 1)" ] || {
+      err "no login in $dir yet; run: azs login"
+      exit 1
+    }
+    tab="$(printf '\t')"
+    # Step 1: the login, skipped when there is only one.
+    logins="$(rows | awk -F '\t' '{ n[$2]++ } END { for (l in n) printf "%s\t%d subscriptions\n", l, n[l] }' | sort -f)"
+    login="$(printf '%s\n' "$logins" | column -t -s "$tab" |
+      fzf --height 60% --reverse --select-1 --prompt "login ($dir) > " | head -n 1 | awk '{ print $1 }')"
+    [ -n "$login" ] || exit 0
+    # Step 2: the subscription of that login.
+    choice="$(rows | awk -F '\t' -v login="$login" '$2 == login { print $1 "\t" $3 "\t" $4 }' | sort -f |
+      column -t -s "$tab" |
+      fzf --height 60% --reverse --prompt "$login > " --header "tenant / subscription" | head -n 1)"
+    [ -n "$choice" ] || exit 0
+    # The subscription id is the last GUID on the line.
+    id="$(printf '%s\n' "$choice" | grep -o -E '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | tail -n 1)"
+    az account set --subscription "$id"
+    refresh_tenant_names
+    "$0" show
+    ;;
+  login)
+    shift
+    az login "$@" >/dev/null
+    refresh_tenant_names
+    "$0" show
+    ;;
+  show)
+    active | awk -F '\t' '{ printf "tenant: %s\nlogin: %s\nsubscription: %s\n", $1, $2, $3 }'
+    [ -n "$(active)" ] || printf 'no Azure login in %s\n' "$dir"
+    ;;
+  short)
+    line="$(active | awk -F '\t' '{ printf "%s | %s | %s", $1, $2, $3 }')"
+    printf '%s\n' "${line:-none}"
+    ;;
+  refresh)
+    refresh_tenant_names
+    ;;
+  -h | --help | help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)
+    err "unknown command '$1' (login, show, short, refresh; see azs --help)"
+    exit 2
+    ;;
+esac

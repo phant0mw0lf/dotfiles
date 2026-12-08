@@ -1,0 +1,22 @@
+# Which Claude account applies where. Copy to ~/.config/claude-profiles/rules
+# (install.sh does that once) and edit there: the real file is machine-local and is
+# never committed, because it names customers. Claude does not start without it.
+#
+#   <profile>  <directory glob>  [azure=NAME]
+#
+# Profiles: enterprise (customer data, locked), max (work, default), pro (private).
+# A rule covers the directory and everything below it. First match wins. Directories
+# without a rule run as max. Only enterprise rules protect anything: max and pro cannot
+# read or write below them. Check the result with: claude-profile status
+#
+# Convention on every machine: customer repositories live below ~/dev/customers, one
+# directory per customer (~/dev/customers/<customer>/<repo>). Each customer directory
+# also gets its own Azure logins, see azs.
+# Private projects live below ~/dev/private.
+enterprise  ~/dev/customers
+pro         ~/dev/private
+
+# Further examples:
+# enterprise  ~/dev/c4a8-contoso*
+# A repository on the max account with Azure logins of its own (~/.azure-max-landingzone):
+# max         ~/dev/landingzone  azure=landingzone

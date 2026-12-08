@@ -43,6 +43,26 @@ if [[ -d /opt/homebrew/opt/openjdk@17 ]]; then
   export PATH="$JAVA_HOME/bin:$PATH"
 fi
 
+# ---------- Azure login per directory ----------
+# az and azd use logins of their own below a customer directory
+# (~/.azure-customers/<customer>) and in a repository whose rule carries azure=NAME; see
+# claude-profile and azs. Everywhere else they use the default ~/.azure. Shells inside a
+# max or pro Claude session keep the directory of that account.
+_azure_context() {
+  [[ -z $CLAUDE_PROFILE || $CLAUDE_PROFILE == enterprise ]] || return 0
+  local azure_dir
+  azure_dir=$(claude-profile shell-azure-dir 2>/dev/null)
+  if [[ -n $azure_dir ]]; then
+    export AZURE_CONFIG_DIR=$azure_dir AZD_CONFIG_DIR=${azure_dir/.azure-/.azd-}
+    _AZURE_CONTEXT_BY_DIR=1
+  elif [[ -n $_AZURE_CONTEXT_BY_DIR ]]; then
+    unset AZURE_CONFIG_DIR AZD_CONFIG_DIR _AZURE_CONTEXT_BY_DIR
+  fi
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd _azure_context
+_azure_context
+
 # ---------- aliases ----------
 alias ls='eza --icons=always'
 alias ll='eza -la --icons=always --git --group-directories-first'

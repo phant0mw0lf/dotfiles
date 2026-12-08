@@ -1,0 +1,32 @@
+# herdr — agent multiplexer. Defaults: herdr --default-config
+# Start it with `hd` (see ~/.local/bin/hd), which maps sessions to Claude accounts.
+
+onboarding = false
+
+[theme]
+name = "catppuccin"
+
+[keys]
+# Same prefix as tmux, so run herdr in its own terminal window, not inside tmux.
+prefix = "ctrl+space"
+
+# prefix + a: pick the Azure tenant, login and subscription of this session.
+[[keys.command]]
+key = "prefix+a"
+type = "popup"
+command = "azs"
+width = "80%"
+height = "60%"
+
+[ui]
+# The account the session is pinned to; "auto" means it follows the directory.
+tab_bar_right = [
+  { type = "zoom" },
+  { type = "command", command = "printf 'claude: %s' \"${CLAUDE_PROFILE:-auto}\"", interval_seconds = 3600, timeout_seconds = 2 },
+]
+tab_bar_right_separator = " · "
+
+[ui.toast]
+# macOS notifications through terminal-notifier (Brewfile) when an agent in a
+# background tab finishes or needs input.
+delivery = "system"

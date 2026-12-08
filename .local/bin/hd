@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# hd — start or attach herdr, one session per account boundary.
+#
+#   hd                  default session: the account follows the directory (claude-profile rules)
+#   hd enterprise       session "enterprise": every pane runs on the enterprise account
+#   hd pro              session "pro": every pane runs on the private account
+#
+# A pinned session passes its account to all panes through the server environment, so
+# it only takes effect when the session's server starts. Further arguments go to herdr.
+set -euo pipefail
+
+profile="${1:-}"
+[ $# -eq 0 ] || shift
+
+case "$profile" in
+  "" | auto | default)
+    unset CLAUDE_PROFILE CLAUDE_CONFIG_DIR
+    exec herdr "$@"
+    ;;
+  enterprise | pro)
+    CLAUDE_CONFIG_DIR="$("$(dirname "${BASH_SOURCE[0]}")/claude-profile" dir "$profile")"
+    mkdir -p "$CLAUDE_CONFIG_DIR"
+    export CLAUDE_CONFIG_DIR CLAUDE_PROFILE="$profile"
+    exec herdr --session "$profile" "$@"
+    ;;
+  *)
+    printf 'usage: hd [enterprise|pro] [herdr arguments]\n' >&2
+    exit 2
+    ;;
+esac
