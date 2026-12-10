@@ -20,7 +20,8 @@
   "enabledPlugins": {
     "c4a8-azure@c4a8-azure-plugins": true,
     "obsidian@obsidian-skills": true,
-    "azure@azure-skills": true
+    "azure@azure-skills": true,
+    "reports@power-bi-agentic-development": true
   },
   "extraKnownMarketplaces": {
     "c4a8-azure-plugins": {
@@ -39,6 +40,12 @@
       "source": {
         "source": "github",
         "repo": "microsoft/azure-skills"
+      }
+    },
+    "power-bi-agentic-development": {
+      "source": {
+        "source": "github",
+        "repo": "data-goblin/power-bi-agentic-development"
       }
     }
   },
